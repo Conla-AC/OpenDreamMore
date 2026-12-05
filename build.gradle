@@ -1,0 +1,129 @@
+buildscript {
+    def workspaceDir = rootDir.parentFile.canonicalFile
+    def configuredBuildDir = findProperty('dreammoreBuildDir') ?: System.getenv('DREAMMORE_BUILD_DIR') ?: 'build-state'
+    def configuredBuildRoot = new File(configuredBuildDir.toString())
+    def buildRoot = (configuredBuildRoot.isAbsolute() ? configuredBuildRoot : new File(workspaceDir, configuredBuildDir.toString())).canonicalFile
+    def workspacePath = workspaceDir.canonicalPath
+    if (buildRoot.canonicalPath != workspacePath && !buildRoot.canonicalPath.startsWith(workspacePath + File.separator)) {
+        throw new RuntimeException('DREAMMORE_BUILD_DIR must be inside the recovery workspace')
+    }
+    def sdkBuildDir = new File(buildRoot, 'sdk')
+    repositories {
+        // This is a relocatable copy of the officially verified artifact. A
+        // fresh workspace may resolve it from Forge Maven below.
+        maven { url = new File(sdkBuildDir, 'locked-forge-maven').toURI() }
+        // ForgeGradle 2.3 is pinned in build-support/sdk-lock.json.
+        maven { url = 'https://maven.minecraftforge.net' }
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'net.minecraftforge.gradle:ForgeGradle:2.3-20210802.170449-48'
+    }
+}
+
+apply plugin: 'net.minecraftforge.gradle.forge'
+apply plugin: 'java'
+
+version = '2.4-sdk'
+group = 'local.dreammore'
+archivesBaseName = 'dreammore-v2.4-sdk'
+def sdkForgeVersion = '1.12.2-14.23.5.2768'
+def sdkMappingChannelVersion = '20171003'
+def workspaceDir = rootProject.projectDir.parentFile.canonicalFile
+def configuredBuildDir = findProperty('dreammoreBuildDir') ?: System.getenv('DREAMMORE_BUILD_DIR') ?: 'build-state'
+def configuredBuildRoot = new File(configuredBuildDir.toString())
+def dreammoreBuildRoot = (configuredBuildRoot.isAbsolute() ? configuredBuildRoot : new File(workspaceDir, configuredBuildDir.toString())).canonicalFile
+def workspacePath = workspaceDir.canonicalPath
+if (dreammoreBuildRoot.canonicalPath != workspacePath && !dreammoreBuildRoot.canonicalPath.startsWith(workspacePath + File.separator)) {
+    throw new GradleException('DREAMMORE_BUILD_DIR must be inside the recovery workspace')
+}
+def sdkBuildDir = new File(dreammoreBuildRoot, 'sdk')
+
+sourceCompatibility = targetCompatibility = '1.8'
+
+minecraft {
+    version = sdkForgeVersion
+    mappings = 'snapshot_20171003'
+    runDir = 'run'
+}
+
+// The packaged runtime AT remains in main resources and is applied to the
+// final full-SRG SDK by scripts/build_recovered.py. ForgeGradle's intermediate
+// MCP/SRG jars reject three of its runtime rules, so remove only the main
+// resource source from ForgeGradle's AT inputs. This does not remove or alter
+// the resource from sourceSets.main or the deterministic package manifest.
+def runtimeAtSource = sourceSets.main
+if (!minecraft.accessTransformerSources.remove(runtimeAtSource)) {
+    throw new GradleException('Expected ForgeGradle main-resource AT source to filter from SDK deobfuscation')
+}
+
+repositories {
+    maven { url = 'https://maven.minecraftforge.net' }
+    mavenCentral()
+}
+
+task generateFullSrgJar {
+    dependsOn 'setupCiWorkspace'
+    doLast {
+        def srg = file("${gradle.gradleUserHomeDir}/caches/minecraft/de/oceanlabs/mcp/mcp_snapshot/20171003/1.12.2/srgs/mcp-srg.srg")
+        def inputJar = file("${gradle.gradleUserHomeDir}/caches/minecraft/net/minecraftforge/forge/${sdkForgeVersion}/snapshot/${sdkMappingChannelVersion}/forgeBin-${sdkForgeVersion}.jar")
+        def outputJar = new File(sdkBuildDir, 'forge-1.12.2-14.23.5.2768-full-srg.jar')
+        if (!srg.isFile() || !inputJar.isFile()) throw new GradleException("Missing ForgeGradle MCP inputs: ${srg}, ${inputJar}")
+        outputJar.parentFile.mkdirs()
+        javaexec {
+            classpath = buildscript.configurations.classpath + files(sourceSets.main.compileClasspath)
+            main = 'net.md_5.specialsource.SpecialSource'
+            args '-i', inputJar.absolutePath, '-o', outputJar.absolutePath, '--srg-in', srg.absolutePath, '-q'
+        }
+        println "GENERATED_FULL_SRG_JAR=${outputJar.canonicalPath}"
+    }
+}
+
+task writeSdkClasspath {
+    dependsOn 'generateFullSrgJar'
+    doLast {
+        def explicitCompileExtras = ['libs/annotations-13.0.jar', 'libs/dreammore-v2.4-vendor-only.jar'].collect { file(it).canonicalPath }.toSet()
+        def cp = sourceSets.main.compileClasspath.files.collect { it.canonicalPath }.sort()
+        cp = cp.findAll { !explicitCompileExtras.contains(it) }
+        def srgJar = new File(sdkBuildDir, "forge-${sdkForgeVersion}-full-srg.jar")
+        def mcpJar = file("${gradle.gradleUserHomeDir}/caches/minecraft/net/minecraftforge/forge/${sdkForgeVersion}/snapshot/${sdkMappingChannelVersion}/forgeBin-${sdkForgeVersion}.jar")
+        if (!srgJar.isFile() || !mcpJar.isFile()) {
+            throw new GradleException("Expected ForgeGradle MCP and SRG jars after setupCiWorkspace/deobfMcSRG: ${mcpJar}, ${srgJar}")
+        }
+        def sdkDir = sdkBuildDir
+        sdkDir.mkdirs()
+        def mcpOutput = new File(sdkDir, 'compile-classpath-mcp.txt')
+        def srgOutput = new File(sdkDir, 'compile-classpath-srg.txt')
+        def root = rootProject.projectDir.canonicalFile.toPath()
+        def portable = { String path -> root.relativize(new File(path).canonicalFile.toPath()).toString().replace('\\', '/') }
+        def mcpPaths = cp.collect { portable(it) }
+        def srgPaths = cp.collect { it == mcpJar.canonicalPath ? portable(srgJar.absolutePath) : portable(it) }.sort()
+        mcpOutput.setText(mcpPaths.join(System.lineSeparator()) + System.lineSeparator(), 'UTF-8')
+        srgOutput.setText(srgPaths.join(System.lineSeparator()) + System.lineSeparator(), 'UTF-8')
+        new File(sdkDir, 'compile-classpath.txt').setText(mcpPaths.join(System.lineSeparator()) + System.lineSeparator(), 'UTF-8')
+        println "SDK_COMPILE_CLASSPATH_MCP=${mcpOutput.canonicalPath}"
+        println "SDK_COMPILE_CLASSPATH_SRG=${srgOutput.canonicalPath}"
+        println "SDK_COMPILE_CLASSPATH_ENTRIES=${cp.size()}"
+    }
+}
+
+// The recovered project compiles against SRG names. ForgeGradle's normal
+// compileJava/reobfuscation flow uses MCP names and is intentionally disabled.
+tasks.withType(JavaCompile) { enabled = false }
+jar.enabled = false
+// These ForgeGradle tasks consume the disabled MCP-named default JAR. The
+// recovered classes already use runtime SRG names, and the checked source
+// pipeline below packages them with its own resource/manifest validation.
+tasks.matching { it.name in ['reobfJar', 'extractAnnotationsJar'] }.all { enabled = false }
+task verifyRecoveredArtifact(type: Exec) {
+    workingDir workspaceDir
+    def python = findProperty('pythonExecutable') ?: System.getenv('PYTHON') ?: (System.getProperty('os.name').toLowerCase().contains('windows') ? 'python' : 'python3')
+    environment 'DREAMMORE_BUILD_DIR', dreammoreBuildRoot.canonicalPath
+    commandLine python, 'scripts/verify_build_package.py'
+}
+task buildRecoveredSources {
+    dependsOn verifyRecoveredArtifact
+    doLast { println 'Recovered sources compiled, ABI postprocessed, coverage accepted, and deterministic JAR packaged.' }
+}
+build.dependsOn buildRecoveredSources
+assemble.dependsOn buildRecoveredSources

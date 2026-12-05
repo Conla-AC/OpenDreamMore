@@ -1,0 +1,36 @@
+package net.ccbluex.liquidbounce.api.minecraft.potion;
+
+public enum PotionType {
+    HEAL,
+    REGENERATION,
+    BLINDNESS,
+    MOVE_SPEED,
+    HUNGER,
+    DIG_SLOWDOWN,
+    CONFUSION,
+    WEAKNESS,
+    MOVE_SLOWDOWN,
+    HARM,
+    WITHER,
+    POISON,
+    NIGHT_VISION,
+    JUMP;
+
+    private static final PotionType[] $VALUES =
+            new PotionType[] {
+                HEAL,
+                REGENERATION,
+                BLINDNESS,
+                MOVE_SPEED,
+                HUNGER,
+                DIG_SLOWDOWN,
+                CONFUSION,
+                WEAKNESS,
+                MOVE_SLOWDOWN,
+                HARM,
+                WITHER,
+                POISON,
+                NIGHT_VISION,
+                JUMP
+            };
+}
