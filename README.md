@@ -1,6 +1,10 @@
 # DreamMore V2.4 Full Deobf
 
-![Deobf1](./image1.png) ![Deobf2](./image2.png) ![Deobf3](./image3.png)
+<p align="center">
+  <img src="./image1.png" width="30%" />
+  <img src="./image2.png" width="30%" />
+  <img src="./image3.png" width="30%" />
+</p>
 
 ## 敬语
 
